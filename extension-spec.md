@@ -132,6 +132,7 @@ Use Option A as the first publishable OSS cut.
 - startup notification confirms mode
 - `!` user bash commands also execute remotely
 - bash environment persists during session (for example exported vars)
+- persistent shell startup completes a readiness handshake before accepting commands
 - Ctrl-C interrupts current remote command while keeping SSH shell alive
 - system prompt cwd line is rewritten to remote cwd
 

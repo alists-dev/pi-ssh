@@ -31,6 +31,15 @@ interface SshCaptureOptions {
   signal?: AbortSignal;
 }
 
+interface StartingShell {
+  marker: string;
+  stdoutChunks: Buffer[];
+  stderrChunks: Buffer[];
+  timeoutHandle: NodeJS.Timeout;
+  resolve: () => void;
+  reject: (error: Error) => void;
+}
+
 interface RunningCommand {
   startMarker: string;
   endMarker: string;
@@ -336,6 +345,7 @@ const DEFAULT_EXEC_TIMEOUT_SECONDS = 300;
 class PersistentRemoteShell {
   private connection: SshConnection;
   private child: ChildProcessWithoutNullStreams | null = null;
+  private starting: StartingShell | null = null;
   private running: RunningCommand | null = null;
   private disposed = false;
   // Incremental streaming state: tracks how many bytes of the normalized
@@ -351,6 +361,11 @@ class PersistentRemoteShell {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    if (this.starting) {
+      const starting = this.starting;
+      this.cleanupStarting();
+      starting.reject(new Error("Remote shell disposed"));
+    }
     if (this.running) {
       this.running.reject(new Error("Remote shell disposed"));
       this.running = null;
@@ -378,13 +393,25 @@ class PersistentRemoteShell {
     });
 
     child.on("error", (error) => {
+      const nextError = error instanceof Error ? error : new Error(String(error));
+      if (this.starting) {
+        const starting = this.starting;
+        this.cleanupStarting();
+        starting.reject(nextError);
+      }
       if (this.running) {
-        this.running.reject(error instanceof Error ? error : new Error(String(error)));
+        this.running.reject(nextError);
         this.cleanupRunning();
       }
     });
 
     child.on("close", () => {
+      if (this.starting) {
+        const starting = this.starting;
+        const stderr = Buffer.concat(starting.stderrChunks).toString("utf-8").trim();
+        this.cleanupStarting();
+        starting.reject(new Error(stderr || "SSH shell closed during startup"));
+      }
       if (this.running) {
         this.running.reject(new Error("SSH shell closed unexpectedly"));
         this.cleanupRunning();
@@ -396,16 +423,46 @@ class PersistentRemoteShell {
     child.stderr.on("data", (chunk: Buffer) => this.handleStderr(chunk));
 
     this.child = child;
+    const marker = `__PI_SSH_READY_${Date.now()}_${Math.random().toString(16).slice(2)}__`;
+    const ready = new Promise<void>((resolve, reject) => {
+      this.starting = {
+        marker,
+        stdoutChunks: [],
+        stderrChunks: [],
+        timeoutHandle: setTimeout(() => {
+          const starting = this.starting;
+          if (!starting) return;
+          this.cleanupStarting();
+          if (this.child && !this.child.killed) this.child.kill();
+          starting.reject(new Error("SSH shell startup timed out"));
+        }, 15_000),
+        resolve,
+        reject,
+      };
+    });
+
     this.child.stdin.write(
       "stty -echo isig intr '^C' 2>/dev/null || true; unset PROMPT_COMMAND 2>/dev/null || true; PS0=''; PS1=''; PS2=''; PROMPT=''; RPROMPT=''; " +
         "export PAGER=cat; export GIT_PAGER=cat; export GIT_TERMINAL_PROMPT=0; " +
         "if [ -n \"${ZSH_VERSION-}\" ]; then precmd_functions=(); preexec_functions=(); chpwd_functions=(); unset zle_bracketed_paste 2>/dev/null || true; fi; " +
-        "if [ -n \"${BASH_VERSION-}\" ]; then bind 'set enable-bracketed-paste off' 2>/dev/null || true; fi\n",
+        "if [ -n \"${BASH_VERSION-}\" ]; then bind 'set enable-bracketed-paste off' 2>/dev/null || true; fi; " +
+        `cd -- ${shellQuote(this.connection.remoteCwd)}; printf '\\n%s\\n' ${shellQuote(marker)}\n`,
     );
-    this.child.stdin.write(`cd -- ${shellQuote(this.connection.remoteCwd)}\n`);
+    await ready;
   }
 
   private handleStdout(chunk: Buffer): void {
+    if (this.starting) {
+      const starting = this.starting;
+      starting.stdoutChunks.push(chunk);
+      const text = this.normalize(Buffer.concat(starting.stdoutChunks).toString("utf-8"));
+      if (text.includes(`\n${starting.marker}\n`) || text.startsWith(`${starting.marker}\n`)) {
+        this.cleanupStarting();
+        starting.resolve();
+      }
+      return;
+    }
+
     const running = this.running;
     if (!running) return;
     running.stdoutChunks.push(chunk);
@@ -414,9 +471,19 @@ class PersistentRemoteShell {
   }
 
   private handleStderr(chunk: Buffer): void {
+    if (this.starting) {
+      this.starting.stderrChunks.push(chunk);
+      return;
+    }
     const running = this.running;
     if (!running) return;
     running.stderrChunks.push(chunk);
+  }
+
+  private cleanupStarting(): void {
+    if (!this.starting) return;
+    clearTimeout(this.starting.timeoutHandle);
+    this.starting = null;
   }
 
   /**

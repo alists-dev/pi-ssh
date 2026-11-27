@@ -30,6 +30,7 @@ This is useful when:
   - `ssh_bash`
 - Reuses SSH multiplexing from `~/.ssh/config`, with an automatic fallback when it is not configured
 - Persistent remote shell session for bash commands
+  - waits for a startup handshake before the first command, avoiding shell bootstrap output leaks
   - uses your remote account's configured login shell (for example zsh)
   - environment persists across commands (for example `export TEST=123`)
   - Ctrl-C interrupts the current remote command but keeps the SSH session alive
