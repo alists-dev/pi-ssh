@@ -28,7 +28,7 @@ This is useful when:
   - `ssh_write`
   - `ssh_edit`
   - `ssh_bash`
-- SSH connection multiplexing (`ControlMaster`/`ControlPersist`) for faster repeated tool calls
+- Reuses SSH multiplexing from `~/.ssh/config` (`ControlMaster`/`ControlPath`/`ControlPersist`)
 - Persistent remote shell session for bash commands
   - uses your remote account's configured login shell (for example zsh)
   - environment persists across commands (for example `export TEST=123`)
@@ -40,7 +40,7 @@ This is useful when:
 ## Requirements
 
 - SSH client installed locally
-- Passwordless SSH auth recommended (keys/agent)
+- Passwordless SSH auth required (keys/agent); commands use `BatchMode=yes`
 - Remote host with:
   - a standard login shell (for example `zsh` or `bash`)
   - `cat`, `test`, `mkdir`, `pwd`
@@ -120,6 +120,7 @@ When connected, `ssh_read`, `ssh_write`, `ssh_edit`, and `ssh_bash` activate aut
 - Absolute paths are strongly recommended for the remote path.
 - Paths under local `$HOME` are mapped to remote `$HOME` in SSH mode (for example `~/.config/...`).
 - If `--ssh` is not set, remote tools stay inactive until `/ssh TARGET` is used; built-in/local extension tools are otherwise unchanged.
+- SSH connection options come from `~/.ssh/config`; pi-ssh does not create a separate control socket.
 - In SSH mode, use `ssh_bash` for search and directory listing; local `grep`, `find`, and `ls` are disabled.
 - `AGENTS.md` (preferred) or `CLAUDE.md` in the remote cwd is appended to the
   system prompt as remote project context, after any local context.
@@ -127,14 +128,16 @@ When connected, `ssh_read`, `ssh_write`, `ssh_edit`, and `ssh_bash` activate aut
 
 ## Troubleshooting
 
-### "pi-ssh failed to connect"
+### "pi-ssh failed to connect" or exit code 255
 
-Check:
+Check the exact target outside pi:
 
 ```bash
-ssh user@host
 ssh user@host 'pwd'
+ssh -O check user@host
 ```
+
+pi-ssh reuses the same `ControlPath` configured for normal SSH. Avoid tools that force a second control socket for the same restricted host; some managed platforms reject concurrent SSH connections.
 
 ### Commands work locally but not remotely
 

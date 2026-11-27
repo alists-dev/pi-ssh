@@ -69,6 +69,7 @@ How it works:
 - Map local absolute paths to remote absolute paths
 - Execute remote commands using `ssh ... bash -lc ...`
 - Reuse built-in tool factories with custom operations
+- Respect `~/.ssh/config` for identity, ProxyJump, port, and multiplexing
 
 Pros:
 

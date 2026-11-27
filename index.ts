@@ -179,20 +179,13 @@ function parseSshPort(raw: string | undefined): number | undefined {
 }
 
 function buildSshBaseArgs(port: number | undefined): string[] {
-  const args: string[] = [];
-  // Only pass -p when a port was given explicitly, so ~/.ssh/config
-  // Port settings apply otherwise.
+  const args = ["-o", "BatchMode=yes"];
+  // Keep ~/.ssh/config as the source of truth for identity, ProxyJump,
+  // multiplexing, and default port. This also lets pi-ssh reuse an existing
+  // ControlMaster instead of opening a competing connection.
   if (port !== undefined) {
     args.push("-p", String(port));
   }
-  args.push(
-    "-o",
-    "ControlMaster=auto",
-    "-o",
-    "ControlPersist=600",
-    "-o",
-    "ControlPath=/tmp/pi-ssh-%C",
-  );
   return args;
 }
 
@@ -272,7 +265,9 @@ async function sshExec(remote: string, port: number | undefined, remoteCommand: 
   }
   if (result.exitCode !== 0) {
     const stderr = result.stderr.toString("utf-8").trim();
-    const message = stderr || `SSH command failed with exit code ${result.exitCode}`;
+    const message = stderr || (result.exitCode === 255
+      ? `SSH connection to ${remote} failed with exit code 255 and no diagnostic; test with: ssh ${remote} pwd`
+      : `SSH command failed with exit code ${result.exitCode}`);
     throw new Error(message);
   }
   return result.stdout;
