@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -21,6 +22,7 @@ interface SshConnection {
   remoteHome: string;
   localCwd: string;
   localHome: string;
+  sshArgs: string[];
 }
 
 interface SshCaptureOptions {
@@ -178,14 +180,61 @@ function parseSshPort(raw: string | undefined): number | undefined {
   return parsed;
 }
 
-function buildSshBaseArgs(port: number | undefined): string[] {
-  const args = ["-o", "BatchMode=yes"];
+function buildSshBaseArgs(port: number | undefined, sshArgs: string[] = []): string[] {
+  const args = ["-o", "BatchMode=yes", ...sshArgs];
   // Keep ~/.ssh/config as the source of truth for identity, ProxyJump,
   // multiplexing, and default port. This also lets pi-ssh reuse an existing
   // ControlMaster instead of opening a competing connection.
   if (port !== undefined) {
     args.push("-p", String(port));
   }
+  return args;
+}
+
+async function resolveSshMultiplexArgs(remote: string, port: number | undefined, localHome: string): Promise<string[]> {
+  const result = await new Promise<{ stdout: string; stderr: string; exitCode: number | null }>((resolve, reject) => {
+    const child = spawn("ssh", [...buildSshBaseArgs(port), "-G", remote], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    child.stdout.on("data", (chunk) => stdout.push(chunk));
+    child.stderr.on("data", (chunk) => stderr.push(chunk));
+    child.on("error", reject);
+    child.on("close", (exitCode) => resolve({
+      stdout: Buffer.concat(stdout).toString("utf-8"),
+      stderr: Buffer.concat(stderr).toString("utf-8").trim(),
+      exitCode,
+    }));
+  });
+
+  if (result.exitCode !== 0) {
+    throw new Error(result.stderr || `Failed to resolve SSH configuration for ${remote}`);
+  }
+
+  const settings = new Map<string, string>();
+  for (const line of result.stdout.split("\n")) {
+    const space = line.indexOf(" ");
+    if (space > 0) settings.set(line.slice(0, space), line.slice(space + 1).trim());
+  }
+
+  const args: string[] = [];
+  const controlMaster = settings.get("controlmaster");
+  const controlPersist = settings.get("controlpersist");
+  const controlPath = settings.get("controlpath");
+
+  if (!controlMaster || ["false", "no"].includes(controlMaster)) {
+    args.push("-o", "ControlMaster=auto");
+  }
+  if (!controlPersist || ["false", "no", "0"].includes(controlPersist)) {
+    args.push("-o", "ControlPersist=600");
+  }
+  if (!controlPath || controlPath === "none") {
+    const sshDir = `${localHome}/.ssh`;
+    mkdirSync(sshDir, { recursive: true, mode: 0o700 });
+    args.push("-o", `ControlPath=${sshDir}/pi-ssh-%C`);
+  }
+
   return args;
 }
 
@@ -204,9 +253,10 @@ async function sshCapture(
   port: number | undefined,
   remoteCommand: string,
   options: SshCaptureOptions = {},
+  sshArgs: string[] = [],
 ): Promise<{ stdout: Buffer; stderr: Buffer; exitCode: number | null; timedOut: boolean }> {
   return new Promise((resolve, reject) => {
-    const child = spawn("ssh", [...buildSshBaseArgs(port), remote, remoteCommand], {
+    const child = spawn("ssh", [...buildSshBaseArgs(port, sshArgs), remote, remoteCommand], {
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -258,8 +308,14 @@ async function sshCapture(
   });
 }
 
-async function sshExec(remote: string, port: number | undefined, remoteCommand: string, options: SshCaptureOptions = {}): Promise<Buffer> {
-  const result = await sshCapture(remote, port, remoteCommand, options);
+async function sshExec(
+  remote: string,
+  port: number | undefined,
+  remoteCommand: string,
+  options: SshCaptureOptions = {},
+  sshArgs: string[] = [],
+): Promise<Buffer> {
+  const result = await sshCapture(remote, port, remoteCommand, options, sshArgs);
   if (result.timedOut) {
     throw new Error(`SSH command timed out after ${options.timeoutSeconds ?? 0}s`);
   }
@@ -317,7 +373,7 @@ class PersistentRemoteShell {
       return;
     }
 
-    const child = spawn("ssh", [...buildSshBaseArgs(this.connection.port), "-tt", this.connection.remote], {
+    const child = spawn("ssh", [...buildSshBaseArgs(this.connection.port, this.connection.sshArgs), "-tt", this.connection.remote], {
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -658,7 +714,7 @@ class SshTransport implements RemoteTransport {
     return this.queue.enqueue(() =>
       sshExec(this.connection.remote, this.connection.port, `cat -- ${shellQuote(remotePath)}`, {
         timeoutSeconds: DEFAULT_EXEC_TIMEOUT_SECONDS,
-      }),
+      }, this.connection.sshArgs),
     );
   }
 
@@ -705,7 +761,7 @@ class SshTransport implements RemoteTransport {
       const command = [`mkdir -p -- ${shellQuote(remoteDir)}`, `cat > ${shellQuote(remotePath)}`].join(" && ");
       await sshExec(this.connection.remote, this.connection.port, command, {
         stdin: content,
-      });
+      }, this.connection.sshArgs);
     });
   }
 
@@ -797,10 +853,11 @@ function createRemoteBashOps(transport: RemoteTransport): BashOperations {
 
 async function resolveSshConnection(rawFlag: string, localCwd: string, localHome: string, port: number | undefined): Promise<SshConnection> {
   const parsed = parseSshFlag(rawFlag);
+  const sshArgs = await resolveSshMultiplexArgs(parsed.remote, port, localHome);
 
   const remoteHomeBuffer = await sshExec(parsed.remote, port, 'printf "%s" "$HOME"', {
     timeoutSeconds: 15,
-  });
+  }, sshArgs);
   const remoteHome = remoteHomeBuffer.toString("utf-8").trim();
 
   if (!remoteHome) {
@@ -808,7 +865,7 @@ async function resolveSshConnection(rawFlag: string, localCwd: string, localHome
   }
 
   if (!parsed.remotePath) {
-    const remotePwd = await sshExec(parsed.remote, port, "pwd", { timeoutSeconds: 15 });
+    const remotePwd = await sshExec(parsed.remote, port, "pwd", { timeoutSeconds: 15 }, sshArgs);
     return {
       remote: parsed.remote,
       port,
@@ -816,12 +873,13 @@ async function resolveSshConnection(rawFlag: string, localCwd: string, localHome
       remoteHome,
       localCwd,
       localHome,
+      sshArgs,
     };
   }
 
   const resolvedPath = await sshExec(parsed.remote, port, buildResolveRemotePathCommand(parsed.remotePath), {
     timeoutSeconds: 15,
-  });
+  }, sshArgs);
 
   return {
     remote: parsed.remote,
@@ -830,6 +888,7 @@ async function resolveSshConnection(rawFlag: string, localCwd: string, localHome
     remoteHome,
     localCwd,
     localHome,
+    sshArgs,
   };
 }
 

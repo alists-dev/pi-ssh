@@ -70,6 +70,7 @@ How it works:
 - Execute remote commands using `ssh ... bash -lc ...`
 - Reuse built-in tool factories with custom operations
 - Respect `~/.ssh/config` for identity, ProxyJump, port, and multiplexing
+- Fill missing multiplexing settings with a per-user fallback control socket
 
 Pros:
 

@@ -28,7 +28,7 @@ This is useful when:
   - `ssh_write`
   - `ssh_edit`
   - `ssh_bash`
-- Reuses SSH multiplexing from `~/.ssh/config` (`ControlMaster`/`ControlPath`/`ControlPersist`)
+- Reuses SSH multiplexing from `~/.ssh/config`, with an automatic fallback when it is not configured
 - Persistent remote shell session for bash commands
   - uses your remote account's configured login shell (for example zsh)
   - environment persists across commands (for example `export TEST=123`)
@@ -120,7 +120,8 @@ When connected, `ssh_read`, `ssh_write`, `ssh_edit`, and `ssh_bash` activate aut
 - Absolute paths are strongly recommended for the remote path.
 - Paths under local `$HOME` are mapped to remote `$HOME` in SSH mode (for example `~/.config/...`).
 - If `--ssh` is not set, remote tools stay inactive until `/ssh TARGET` is used; built-in/local extension tools are otherwise unchanged.
-- SSH connection options come from `~/.ssh/config`; pi-ssh does not create a separate control socket.
+- SSH identity, ProxyJump, port, and configured multiplexing come from `~/.ssh/config`.
+- If multiplexing is incomplete, pi-ssh fills only the missing values and uses `~/.ssh/pi-ssh-%C` when no `ControlPath` exists.
 - In SSH mode, use `ssh_bash` for search and directory listing; local `grep`, `find`, and `ls` are disabled.
 - `AGENTS.md` (preferred) or `CLAUDE.md` in the remote cwd is appended to the
   system prompt as remote project context, after any local context.
@@ -137,7 +138,7 @@ ssh user@host 'pwd'
 ssh -O check user@host
 ```
 
-pi-ssh reuses the same `ControlPath` configured for normal SSH. Avoid tools that force a second control socket for the same restricted host; some managed platforms reject concurrent SSH connections.
+pi-ssh reuses the same `ControlPath` configured for normal SSH. Without one, it creates `~/.ssh/pi-ssh-%C` and shares that socket across its persistent and one-shot operations. Avoid tools that force another control socket for the same restricted host; some managed platforms reject concurrent SSH connections.
 
 ### Commands work locally but not remotely
 
