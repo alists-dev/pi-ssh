@@ -19,6 +19,7 @@ This is useful when:
 ## Features
 
 - `--ssh user@host` or `--ssh user@host:/remote/path`
+- runtime switching with `/ssh user@host:/remote/path`, `/ssh status`, and `/ssh off`
 - optional port: `--ssh-port 2222`; if not set, the port from `~/.ssh/config` is used (else 22)
 - conflict-free `ssh_*` tools that coexist with UI extensions overriding built-in tools
 - Remote context files: `AGENTS.md` / `CLAUDE.md` from the remote working directory are loaded into the system prompt
@@ -98,17 +99,27 @@ SSH user@my-vm:/home/user/chromium/src (port 22)
 
 ## Typical workflow
 
-1. Start pi locally with `--ssh ...`
-2. Ask pi to inspect/edit files as usual
-3. `ssh_read`, `ssh_write`, `ssh_edit`, and `ssh_bash` activate automatically
-4. Local workspace tools are disabled to prevent accidental local file access
-5. Keep local model switching, auth, and limits as usual
+Start directly in remote mode:
+
+```bash
+pi --ssh user@my-vm:/home/user/project
+```
+
+Or switch an existing local session at runtime:
+
+```text
+/ssh user@my-vm:/home/user/project
+/ssh status
+/ssh off
+```
+
+When connected, `ssh_read`, `ssh_write`, `ssh_edit`, and `ssh_bash` activate automatically. Local workspace tools are disabled to prevent accidental local file access. `/ssh off` closes the remote transport and restores the previous local tool set.
 
 ## Notes
 
 - Absolute paths are strongly recommended for the remote path.
 - Paths under local `$HOME` are mapped to remote `$HOME` in SSH mode (for example `~/.config/...`).
-- If `--ssh` is not set, remote tools stay inactive and built-in/local extension tools are unchanged.
+- If `--ssh` is not set, remote tools stay inactive until `/ssh TARGET` is used; built-in/local extension tools are otherwise unchanged.
 - In SSH mode, use `ssh_bash` for search and directory listing; local `grep`, `find`, and `ls` are disabled.
 - `AGENTS.md` (preferred) or `CLAUDE.md` in the remote cwd is appended to the
   system prompt as remote project context, after any local context.

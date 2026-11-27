@@ -62,7 +62,7 @@ Optional support included in this project for read-only tools:
 
 How it works:
 
-- Register a `--ssh` flag (`user@host` or `user@host:/remote/path`)
+- Register a `--ssh` flag and `/ssh` runtime command (`user@host` or `user@host:/remote/path`)
 - Resolve remote cwd on startup (`pwd` if path omitted)
 - Register inactive `ssh_*` tools, then activate them only after SSH connects
 - Disable local workspace tools while SSH mode is active
@@ -116,11 +116,13 @@ Use Option A as the first publishable OSS cut.
 ### Runtime model
 
 - pi starts locally
-- if `--ssh` is set, extension enters remote mode
+- if `--ssh` is set or `/ssh TARGET` is invoked, extension enters remote mode
 - `ssh_bash` and user `!` commands run through one persistent remote shell session
 - `ssh_read`/`ssh_write`/`ssh_edit` delegate to remote ops over SSH
 - local workspace tools are disabled to prevent mixed local/remote operations
-- if `--ssh` is not set, remote tools remain inactive and local tools are unchanged
+- `/ssh status` reports the active target
+- `/ssh off` disconnects and restores the previous local tool set
+- without a flag or runtime command, remote tools remain inactive and local tools are unchanged
 
 ### UX behavior
 
@@ -139,10 +141,14 @@ Use Option A as the first publishable OSS cut.
 
 ## CLI contract
 
-### Flag
+### Flag and command
 
 - `--ssh user@host`
 - `--ssh user@host:/remote/path`
+- `/ssh user@host`
+- `/ssh user@host:/remote/path`
+- `/ssh status`
+- `/ssh off`
 
 If path is omitted, remote cwd is detected with `pwd`.
 

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { homedir } from "node:os";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   createBashTool,
   createEditTool,
@@ -860,6 +860,7 @@ export default function piSshExtension(pi: ExtensionAPI): void {
   let transport: SshTransport | null = null;
   let remoteContextSection = "";
   let previousActiveTools: string[] | null = null;
+  const sshCommandQueue = new CommandQueue();
 
   const remoteToolNames = ["ssh_read", "ssh_write", "ssh_edit", "ssh_bash"];
   const remoteToolNameSet = new Set(remoteToolNames);
@@ -930,80 +931,125 @@ export default function piSshExtension(pi: ExtensionAPI): void {
     },
   });
 
-  pi.on("session_start", async (_event, ctx) => {
-    const flag = pi.getFlag("ssh") as string | undefined;
-    if (!flag) return;
+  const notify = (ctx: ExtensionContext, message: string, level: "info" | "error" = "info") => {
+    if (ctx.hasUI) ctx.ui.notify(message, level);
+    else console.log(message);
+  };
+
+  const loadRemoteContext = async (conn: SshConnection, nextTransport: SshTransport, ctx: ExtensionContext): Promise<string> => {
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      try {
+        const content = (await nextTransport.readFile(`${conn.remoteCwd}/${name}`)).toString("utf-8").trim();
+        if (!content) continue;
+        if (ctx.hasUI) ctx.ui.notify(`Loaded remote context file: ${name}`, "info");
+        return `\n\n# Remote Project Context\n\n## ${conn.remoteCwd}/${name}\n\n${content}\n`;
+      } catch {
+        // not found, try next
+      }
+    }
+    return "";
+  };
+
+  const connect = async (target: string, port: number | undefined, ctx: ExtensionContext) => {
+    const nextConnection = await resolveSshConnection(target, localCwd, localHome, port);
+    const nextTransport = new SshTransport(nextConnection);
 
     try {
-      const port = parseSshPort(pi.getFlag("ssh-port") as string | undefined);
-      connection = await resolveSshConnection(flag, localCwd, localHome, port);
-      transport = new SshTransport(connection);
-      previousActiveTools = pi.getActiveTools();
+      const nextRemoteContextSection = await loadRemoteContext(nextConnection, nextTransport, ctx);
+      const oldTransport = transport;
+
+      if (!previousActiveTools) previousActiveTools = pi.getActiveTools();
+      connection = nextConnection;
+      transport = nextTransport;
+      remoteContextSection = nextRemoteContextSection;
       pi.setActiveTools([
         ...previousActiveTools.filter((name) => !localWorkspaceToolNames.has(name) && !remoteToolNameSet.has(name)),
         ...remoteToolNames,
       ]);
-      const portSuffix = connection.port !== undefined ? ` (port ${connection.port})` : "";
-      const enabledMessage = `pi-ssh enabled: ${connection.remote}:${connection.remoteCwd}${portSuffix}`;
-      console.log(enabledMessage);
+
+      if (oldTransport) await oldTransport.dispose();
+
+      const portSuffix = nextConnection.port !== undefined ? ` (port ${nextConnection.port})` : "";
+      const message = `pi-ssh enabled: ${nextConnection.remote}:${nextConnection.remoteCwd}${portSuffix}`;
       if (ctx.hasUI) {
         ctx.ui.setStatus(
           "pi-ssh",
-          ctx.ui.theme.fg("accent", `SSH ${connection.remote}:${connection.remoteCwd}${portSuffix}`),
+          ctx.ui.theme.fg("accent", `SSH ${nextConnection.remote}:${nextConnection.remoteCwd}${portSuffix}`),
         );
-        ctx.ui.notify(enabledMessage, "info");
       }
-
-      // Load remote context file (AGENTS.md or CLAUDE.md) from remote cwd
-      try {
-        for (const name of ["AGENTS.md", "CLAUDE.md"]) {
-          try {
-            const content = (await transport.readFile(`${connection.remoteCwd}/${name}`)).toString("utf-8").trim();
-            if (content) {
-              remoteContextSection = `\n\n# Remote Project Context\n\n## ${connection.remoteCwd}/${name}\n\n${content}\n`;
-              if (ctx.hasUI) {
-                ctx.ui.notify(`Loaded remote context file: ${name}`, "info");
-              }
-              break;
-            }
-          } catch {
-            // not found, try next
-          }
-        }
-      } catch {
-        // skip context loading on error
-      }
+      notify(ctx, message);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      connection = null;
-      if (transport) {
-        await transport.dispose();
-        transport = null;
-      }
-      if (previousActiveTools) {
-        pi.setActiveTools(previousActiveTools);
-        previousActiveTools = null;
-      }
-      console.error(`pi-ssh failed to connect: ${message}`);
-      if (ctx.hasUI) {
-        ctx.ui.setStatus("pi-ssh", undefined);
-        ctx.ui.notify(`pi-ssh failed to connect: ${message}`, "error");
-      }
+      await nextTransport.dispose();
       throw error;
     }
-  });
+  };
 
-  pi.on("session_shutdown", async () => {
-    if (transport) {
-      await transport.dispose();
-      transport = null;
-    }
+  const disconnect = async (ctx: ExtensionContext, announce = true) => {
+    if (transport) await transport.dispose();
+    transport = null;
     connection = null;
     remoteContextSection = "";
     if (previousActiveTools) {
       pi.setActiveTools(previousActiveTools);
       previousActiveTools = null;
     }
+    if (ctx.hasUI) ctx.ui.setStatus("pi-ssh", undefined);
+    if (announce) notify(ctx, "pi-ssh disabled; local workspace tools restored");
+  };
+
+  pi.registerCommand("ssh", {
+    description: "Connect to, inspect, or leave an SSH workspace",
+    getArgumentCompletions: (prefix) => {
+      const items = ["status", "off"].filter((value) => value.startsWith(prefix));
+      return items.length > 0 ? items.map((value) => ({ value, label: value })) : null;
+    },
+    handler: async (args, ctx) => {
+      await sshCommandQueue.enqueue(async () => {
+        const value = args.trim().replace(/^(['"])(.*)\1$/, "$2");
+
+        if (!value || value === "status") {
+          if (!connection) {
+            notify(ctx, "pi-ssh status: local workspace");
+            return;
+          }
+          const portSuffix = connection.port !== undefined ? ` (port ${connection.port})` : "";
+          notify(ctx, `pi-ssh status: ${connection.remote}:${connection.remoteCwd}${portSuffix}`);
+          return;
+        }
+
+        if (["off", "disconnect", "local"].includes(value)) {
+          await disconnect(ctx);
+          return;
+        }
+
+        try {
+          notify(ctx, `pi-ssh connecting: ${value}`);
+          await connect(value, undefined, ctx);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          notify(ctx, `pi-ssh failed to connect: ${message}`, "error");
+        }
+      });
+    },
+  });
+
+  pi.on("session_start", async (_event, ctx) => {
+    const flag = pi.getFlag("ssh") as string | undefined;
+    if (!flag) return;
+
+    try {
+      await sshCommandQueue.enqueue(() =>
+        connect(flag, parseSshPort(pi.getFlag("ssh-port") as string | undefined), ctx),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      notify(ctx, `pi-ssh failed to connect: ${message}`, "error");
+      throw error;
+    }
+  });
+
+  pi.on("session_shutdown", async (_event, ctx) => {
+    await sshCommandQueue.enqueue(() => disconnect(ctx, false));
   });
 
   pi.on("user_bash", () => {
