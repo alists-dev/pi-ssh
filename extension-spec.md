@@ -47,12 +47,12 @@ We want a third mode:
 
 ### Option A: Tool-level SSH delegation (chosen for MVP)
 
-Implement a pi extension that overrides built-in tools and delegates operations over SSH:
+Implement a pi extension that registers conflict-free remote tools and delegates operations over SSH:
 
-- `read`
-- `write`
-- `edit`
-- `bash`
+- `ssh_read`
+- `ssh_write`
+- `ssh_edit`
+- `ssh_bash`
 
 Optional support included in this project for read-only tools:
 
@@ -64,7 +64,8 @@ How it works:
 
 - Register a `--ssh` flag (`user@host` or `user@host:/remote/path`)
 - Resolve remote cwd on startup (`pwd` if path omitted)
-- Override tools by re-registering tool names
+- Register inactive `ssh_*` tools, then activate them only after SSH connects
+- Disable local workspace tools while SSH mode is active
 - Map local absolute paths to remote absolute paths
 - Execute remote commands using `ssh ... bash -lc ...`
 - Reuse built-in tool factories with custom operations
@@ -116,9 +117,10 @@ Use Option A as the first publishable OSS cut.
 
 - pi starts locally
 - if `--ssh` is set, extension enters remote mode
-- `bash` and user `!` commands run through one persistent remote shell session
-- `read`/`write`/`edit` delegate to remote ops over SSH
-- if `--ssh` is not set, local tools are used
+- `ssh_bash` and user `!` commands run through one persistent remote shell session
+- `ssh_read`/`ssh_write`/`ssh_edit` delegate to remote ops over SSH
+- local workspace tools are disabled to prevent mixed local/remote operations
+- if `--ssh` is not set, remote tools remain inactive and local tools are unchanged
 
 ### UX behavior
 
@@ -146,27 +148,28 @@ If path is omitted, remote cwd is detected with `pwd`.
 
 ## Tool behavior details
 
-### read
+### ssh_read
 
 - remote file read and image mime check (`file --mime-type` if present)
 
-### write
+### ssh_write
 
 - remote mkdir support
 - remote file write via SSH stdin streaming
 
-### edit
+### ssh_edit
 
 - composed from remote read + write operations
 
-### bash
+### ssh_bash
 
 - remote command execution with output streaming
 - supports abort and timeout behavior expected by built-in bash tool
 
 ### ls/find/grep
 
-- optional read-only helpers delegated to remote shell tooling
+- local helpers are disabled in SSH mode
+- use `ssh_bash` with remote `rg`, `find`, or `ls`
 
 ## Error handling
 

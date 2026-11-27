@@ -1,6 +1,6 @@
 {
   "name": "pi-ssh",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "pi extension for local-model plus remote SSH workspace tool execution",
   "type": "module",
   "private": false,
@@ -24,12 +24,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/hjanuschka/pi-ssh.git"
+    "url": "https://github.com/alists-dev/pi-ssh.git"
   },
   "bugs": {
-    "url": "https://github.com/hjanuschka/pi-ssh/issues"
+    "url": "https://github.com/alists-dev/pi-ssh/issues"
   },
-  "homepage": "https://github.com/hjanuschka/pi-ssh#readme",
+  "homepage": "https://github.com/alists-dev/pi-ssh#readme",
   "pi": {
     "extensions": [
       "./index.ts"

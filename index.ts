@@ -847,10 +847,6 @@ export default function piSshExtension(pi: ExtensionAPI): void {
     description: "SSH port (default: from ~/.ssh/config, else 22)",
     type: "string",
   });
-  pi.registerFlag("p", {
-    description: "Alias for --ssh-port",
-    type: "string",
-  });
 
   const localCwd = process.cwd();
   const localHome = homedir();
@@ -863,61 +859,73 @@ export default function piSshExtension(pi: ExtensionAPI): void {
   let connection: SshConnection | null = null;
   let transport: SshTransport | null = null;
   let remoteContextSection = "";
+  let previousActiveTools: string[] | null = null;
 
-  const getConnection = () => connection;
+  const remoteToolNames = ["ssh_read", "ssh_write", "ssh_edit", "ssh_bash"];
+  const remoteToolNameSet = new Set(remoteToolNames);
+  const localWorkspaceToolNames = new Set(["read", "write", "edit", "bash", "grep", "find", "ls"]);
+  const requireRemote = (): { connection: SshConnection; transport: SshTransport } => {
+    if (!connection || !transport) {
+      throw new Error("SSH workspace is not connected");
+    }
+    return { connection, transport };
+  };
 
   pi.registerTool({
     ...localRead,
+    name: "ssh_read",
+    label: "read",
+    defaultActive: false,
+    promptSnippet: "Read a file from the active SSH workspace",
+    promptGuidelines: ["Use ssh_read instead of read for files in the active SSH workspace."],
     async execute(id, params, signal, onUpdate) {
-      const conn = getConnection();
-      if (!conn) {
-        return localRead.execute(id, params, signal, onUpdate);
-      }
-      if (!transport) {
-        return localRead.execute(id, params, signal, onUpdate);
-      }
-      const tool = createReadTool(localCwd, { operations: createRemoteReadOps(conn, transport) });
+      const remote = requireRemote();
+      const tool = createReadTool(localCwd, { operations: createRemoteReadOps(remote.connection, remote.transport) });
       return tool.execute(id, params, signal, onUpdate);
     },
   });
 
   pi.registerTool({
     ...localWrite,
+    name: "ssh_write",
+    label: "write",
+    defaultActive: false,
+    promptSnippet: "Write a file in the active SSH workspace",
+    promptGuidelines: ["Use ssh_write instead of write for files in the active SSH workspace."],
     async execute(id, params, signal, onUpdate) {
-      const conn = getConnection();
-      if (!conn) {
-        return localWrite.execute(id, params, signal, onUpdate);
-      }
-      if (!transport) {
-        return localWrite.execute(id, params, signal, onUpdate);
-      }
-      const tool = createWriteTool(localCwd, { operations: createRemoteWriteOps(conn, transport) });
+      const remote = requireRemote();
+      const tool = createWriteTool(localCwd, { operations: createRemoteWriteOps(remote.connection, remote.transport) });
       return tool.execute(id, params, signal, onUpdate);
     },
   });
 
   pi.registerTool({
     ...localEdit,
+    name: "ssh_edit",
+    label: "edit",
+    defaultActive: false,
+    promptSnippet: "Edit a file in the active SSH workspace",
+    promptGuidelines: ["Use ssh_edit instead of edit for files in the active SSH workspace."],
     async execute(id, params, signal, onUpdate) {
-      const conn = getConnection();
-      if (!conn) {
-        return localEdit.execute(id, params, signal, onUpdate);
-      }
-      if (!transport) {
-        return localEdit.execute(id, params, signal, onUpdate);
-      }
-      const tool = createEditTool(localCwd, { operations: createRemoteEditOps(conn, transport) });
+      const remote = requireRemote();
+      const tool = createEditTool(localCwd, { operations: createRemoteEditOps(remote.connection, remote.transport) });
       return tool.execute(id, params, signal, onUpdate);
     },
   });
 
   pi.registerTool({
     ...localBash,
+    name: "ssh_bash",
+    label: "bash",
+    defaultActive: false,
+    promptSnippet: "Run a shell command in the active SSH workspace",
+    promptGuidelines: [
+      "Use ssh_bash instead of bash for commands in the active SSH workspace.",
+      "Use ssh_bash for remote searching and listing because local grep, find, and ls are disabled in SSH mode.",
+    ],
     async execute(id, params, signal, onUpdate) {
-      if (!transport) {
-        return localBash.execute(id, params, signal, onUpdate);
-      }
-      const tool = createBashTool(localCwd, { operations: createRemoteBashOps(transport) });
+      const remote = requireRemote();
+      const tool = createBashTool(localCwd, { operations: createRemoteBashOps(remote.transport) });
       return tool.execute(id, params, signal, onUpdate);
     },
   });
@@ -927,10 +935,14 @@ export default function piSshExtension(pi: ExtensionAPI): void {
     if (!flag) return;
 
     try {
-      const rawPort = (pi.getFlag("p") as string | undefined) ?? (pi.getFlag("ssh-port") as string | undefined);
-      const port = parseSshPort(rawPort);
+      const port = parseSshPort(pi.getFlag("ssh-port") as string | undefined);
       connection = await resolveSshConnection(flag, localCwd, localHome, port);
       transport = new SshTransport(connection);
+      previousActiveTools = pi.getActiveTools();
+      pi.setActiveTools([
+        ...previousActiveTools.filter((name) => !localWorkspaceToolNames.has(name) && !remoteToolNameSet.has(name)),
+        ...remoteToolNames,
+      ]);
       const portSuffix = connection.port !== undefined ? ` (port ${connection.port})` : "";
       const enabledMessage = `pi-ssh enabled: ${connection.remote}:${connection.remoteCwd}${portSuffix}`;
       console.log(enabledMessage);
@@ -968,6 +980,10 @@ export default function piSshExtension(pi: ExtensionAPI): void {
         await transport.dispose();
         transport = null;
       }
+      if (previousActiveTools) {
+        pi.setActiveTools(previousActiveTools);
+        previousActiveTools = null;
+      }
       console.error(`pi-ssh failed to connect: ${message}`);
       if (ctx.hasUI) {
         ctx.ui.setStatus("pi-ssh", undefined);
@@ -982,6 +998,12 @@ export default function piSshExtension(pi: ExtensionAPI): void {
       await transport.dispose();
       transport = null;
     }
+    connection = null;
+    remoteContextSection = "";
+    if (previousActiveTools) {
+      pi.setActiveTools(previousActiveTools);
+      previousActiveTools = null;
+    }
   });
 
   pi.on("user_bash", () => {
@@ -990,7 +1012,7 @@ export default function piSshExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("before_agent_start", async (event) => {
-    const conn = getConnection();
+    const conn = connection;
     if (!conn) return;
 
     const localPrefix = `Current working directory: ${localCwd}`;

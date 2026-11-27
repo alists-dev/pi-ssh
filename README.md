@@ -19,13 +19,14 @@ This is useful when:
 ## Features
 
 - `--ssh user@host` or `--ssh user@host:/remote/path`
-- optional port: `--ssh-port 2222` (alias: `-p 2222`); if not set, the port from `~/.ssh/config` is used (else 22)
+- optional port: `--ssh-port 2222`; if not set, the port from `~/.ssh/config` is used (else 22)
+- conflict-free `ssh_*` tools that coexist with UI extensions overriding built-in tools
 - Remote context files: `AGENTS.md` / `CLAUDE.md` from the remote working directory are loaded into the system prompt
 - Remote tool delegation for:
-  - `read`
-  - `write`
-  - `edit`
-  - `bash`
+  - `ssh_read`
+  - `ssh_write`
+  - `ssh_edit`
+  - `ssh_bash`
 - SSH connection multiplexing (`ControlMaster`/`ControlPersist`) for faster repeated tool calls
 - Persistent remote shell session for bash commands
   - uses your remote account's configured login shell (for example zsh)
@@ -86,7 +87,7 @@ If the host has a `Port` entry in `~/.ssh/config` and you don't pass
 ```bash
 pi --ssh user@my-vm:/home/user/chromium/src
 # custom port
-pi --ssh user@my-vm:/home/user/chromium/src -p 2222
+pi --ssh user@my-vm:/home/user/chromium/src --ssh-port 2222
 ```
 
 You should see a status line similar to:
@@ -99,14 +100,16 @@ SSH user@my-vm:/home/user/chromium/src (port 22)
 
 1. Start pi locally with `--ssh ...`
 2. Ask pi to inspect/edit files as usual
-3. All tool operations run remotely
-4. Keep local model switching, auth, and limits as usual
+3. `ssh_read`, `ssh_write`, `ssh_edit`, and `ssh_bash` activate automatically
+4. Local workspace tools are disabled to prevent accidental local file access
+5. Keep local model switching, auth, and limits as usual
 
 ## Notes
 
 - Absolute paths are strongly recommended for the remote path.
 - Paths under local `$HOME` are mapped to remote `$HOME` in SSH mode (for example `~/.config/...`).
-- If `--ssh` is not set, extension falls back to local tool behavior.
+- If `--ssh` is not set, remote tools stay inactive and built-in/local extension tools are unchanged.
+- In SSH mode, use `ssh_bash` for search and directory listing; local `grep`, `find`, and `ls` are disabled.
 - `AGENTS.md` (preferred) or `CLAUDE.md` in the remote cwd is appended to the
   system prompt as remote project context, after any local context.
 - Current version focuses on core coding tools (`read/write/edit/bash`).
@@ -132,7 +135,7 @@ ssh user@host 'which cat test mkdir pwd'
 
 ### Slow tool calls
 
-`bash`/`!` and most `read`/`write`/`edit` operations use a shared persistent SSH session.
+`ssh_bash`/`!` and most `ssh_read`/`ssh_write`/`ssh_edit` operations use a shared persistent SSH session.
 Very large writes fall back to one-shot SSH streaming for reliability.
 
 ## Development
