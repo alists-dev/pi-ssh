@@ -120,7 +120,13 @@ Or switch an existing local session at runtime:
 /ssh off
 ```
 
-When connected, explicit `ssh_*` and `local_*` tools activate automatically. Unprefixed local workspace tools remain disabled so the target is always visible in the tool name. Local tools use the permissions of the user running Pi. `/ssh off` closes the remote transport and restores the previous local tool set.
+When connected, explicit `ssh_*` and `local_*` tools activate automatically. Unprefixed local workspace tools remain disabled so the target is always visible in the tool name. Local tools use the permissions of the user running Pi and enforce that the latest user request contains the word `lokal` plus the exact absolute path. `/ssh off` closes the remote transport and restores the previous local tool set.
+
+```text
+Baca file lokal: /tmp/pi-clipboard-example.png
+Edit file lokal: /home/user/project/config.py
+Jalankan di lokal pada /home/user/project: git -C /home/user/project status
+```
 
 ## Notes
 
@@ -130,7 +136,8 @@ When connected, explicit `ssh_*` and `local_*` tools activate automatically. Unp
 - SSH identity, ProxyJump, port, and configured multiplexing come from `~/.ssh/config`.
 - If multiplexing is incomplete, pi-ssh fills only the missing values and uses `~/.ssh/pi-ssh-%C` when no `ControlPath` exists.
 - In SSH mode, use `ssh_bash` for search and directory listing; local `grep`, `find`, and `ls` are disabled.
-- Use `local_*` only for explicitly requested local-machine operations and prefer absolute paths; remote instructions can otherwise access everything allowed to the local Pi user.
+- `local_read`, `local_write`, and `local_edit` reject calls unless the latest user request says `lokal` and contains the exact absolute path.
+- `local_bash` additionally requires an absolute path shared by the latest user request and shell command.
 - `AGENTS.md` (preferred) or `CLAUDE.md` in the remote cwd is appended to the
   system prompt as remote project context, after any local context.
 - Current version focuses on core coding tools (`read/write/edit/bash`).

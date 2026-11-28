@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
+import { isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   createBashTool,
@@ -996,6 +997,52 @@ export default function piSshExtension(pi: ExtensionAPI): void {
     return { connection, transport };
   };
 
+  const latestUserText = (ctx: { sessionManager: { getBranch(): readonly unknown[] } }): string => {
+    const entries = ctx.sessionManager.getBranch();
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const entry = entries[index] as {
+        type?: string;
+        message?: { role?: string; content?: unknown };
+      };
+      if (entry.type !== "message" || entry.message?.role !== "user") continue;
+      const content = entry.message.content;
+      if (typeof content === "string") return content;
+      if (!Array.isArray(content)) return "";
+      return content
+        .filter((item): item is { type: string; text?: string } =>
+          typeof item === "object" && item !== null && (item as { type?: unknown }).type === "text")
+        .map((item) => item.text ?? "")
+        .join("\n");
+    }
+    return "";
+  };
+
+  const requireLocalPathRequest = (ctx: { sessionManager: { getBranch(): readonly unknown[] } }, path: string) => {
+    const userText = latestUserText(ctx);
+    if (!/\blokal\b/i.test(userText)) {
+      throw new Error("local_* requires the word 'lokal' in the latest user request");
+    }
+    if (!isAbsolute(path)) {
+      throw new Error("local_* requires an absolute local path");
+    }
+    if (!userText.includes(path)) {
+      throw new Error(`local_* requires the exact path in the latest user request: ${path}`);
+    }
+  };
+
+  const requireLocalCommandRequest = (ctx: { sessionManager: { getBranch(): readonly unknown[] } }, command: string) => {
+    const userText = latestUserText(ctx);
+    if (!/\blokal\b/i.test(userText)) {
+      throw new Error("local_bash requires the word 'lokal' in the latest user request");
+    }
+    const commandPaths = [...command.matchAll(/\/[^\s\"'`|;&<>]+/g)]
+      .map((match) => match[0].replace(/[),;]+$/, ""))
+      .filter(isAbsolute);
+    if (!commandPaths.some((path) => userText.includes(path))) {
+      throw new Error("local_bash requires an absolute path shared by the latest user request and command");
+    }
+  };
+
   pi.registerTool({
     ...localRead,
     name: "local_read",
@@ -1004,8 +1051,12 @@ export default function piSshExtension(pi: ExtensionAPI): void {
     description: "Read a file from the local machine while an SSH workspace is active.",
     promptSnippet: "Read a file from the local machine while working in an SSH workspace",
     promptGuidelines: [
-      "Use local_read only when the user explicitly requests the local machine or provides a clearly local attachment path. Use absolute local paths and use ssh_read for remote workspace files.",
+      "Use local_read only when the latest user request contains the word lokal and the exact absolute local path. Use ssh_read otherwise.",
     ],
+    async execute(id, params, signal, onUpdate, ctx) {
+      requireLocalPathRequest(ctx, params.path);
+      return localRead.execute(id, params, signal, onUpdate, ctx);
+    },
   });
 
   pi.registerTool({
@@ -1016,8 +1067,12 @@ export default function piSshExtension(pi: ExtensionAPI): void {
     description: "Write a file on the local machine while an SSH workspace is active.",
     promptSnippet: "Write a file on the local machine while working in an SSH workspace",
     promptGuidelines: [
-      "Use local_write only when the user explicitly requests a local-machine change. Use absolute local paths and use ssh_write for remote workspace files.",
+      "Use local_write only when the latest user request contains the word lokal and the exact absolute local path. Use ssh_write otherwise.",
     ],
+    async execute(id, params, signal, onUpdate, ctx) {
+      requireLocalPathRequest(ctx, params.path);
+      return localWrite.execute(id, params, signal, onUpdate, ctx);
+    },
   });
 
   pi.registerTool({
@@ -1028,8 +1083,12 @@ export default function piSshExtension(pi: ExtensionAPI): void {
     description: "Edit a file on the local machine while an SSH workspace is active.",
     promptSnippet: "Edit a file on the local machine while working in an SSH workspace",
     promptGuidelines: [
-      "Use local_edit only when the user explicitly requests a local-machine change. Use absolute local paths and use ssh_edit for remote workspace files.",
+      "Use local_edit only when the latest user request contains the word lokal and the exact absolute local path. Use ssh_edit otherwise.",
     ],
+    async execute(id, params, signal, onUpdate, ctx) {
+      requireLocalPathRequest(ctx, params.path);
+      return localEdit.execute(id, params, signal, onUpdate, ctx);
+    },
   });
 
   pi.registerTool({
@@ -1040,8 +1099,12 @@ export default function piSshExtension(pi: ExtensionAPI): void {
     description: "Run a shell command on the local machine while an SSH workspace is active.",
     promptSnippet: "Run a shell command on the local machine while working in an SSH workspace",
     promptGuidelines: [
-      "Use local_bash only when the user explicitly requests local execution. Use ssh_bash for commands in the remote workspace.",
+      "Use local_bash only when the latest user request contains the word lokal and an absolute path also present in the command. Use ssh_bash otherwise.",
     ],
+    async execute(id, params, signal, onUpdate, ctx) {
+      requireLocalCommandRequest(ctx, params.command);
+      return localBash.execute(id, params, signal, onUpdate, ctx);
+    },
   });
 
   pi.registerTool({

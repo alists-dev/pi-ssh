@@ -128,6 +128,7 @@ Use Option A as the first publishable OSS cut.
 - `ssh_read`/`ssh_write`/`ssh_edit` delegate to remote ops over SSH
 - unprefixed local workspace tools are disabled to prevent ambiguous routing
 - explicit `local_*` tools retain local-machine access under the Pi process user's permissions
+- local tool calls require `lokal` plus an exact absolute path in the latest user request
 - `/ssh status` reports the active target
 - `/ssh off` disconnects and restores the previous local tool set
 - without a flag or runtime command, remote tools remain inactive and local tools are unchanged
