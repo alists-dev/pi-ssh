@@ -22,14 +22,18 @@ This is useful when:
 - runtime switching with `/ssh user@host:/remote/path`, `/ssh status`, and `/ssh off`
 - optional port: `--ssh-port 2222`; if not set, the port from `~/.ssh/config` is used (else 22)
 - conflict-free `ssh_*` tools that coexist with UI extensions overriding built-in tools
-- restricted `local_read` access for local `/tmp/pi-clipboard-*` screenshots while SSH mode is active
+- explicit `local_*` tools for local-machine access while SSH mode is active
 - Remote context files: `AGENTS.md` / `CLAUDE.md` from the remote working directory are loaded into the system prompt
 - Remote tool delegation for:
   - `ssh_read`
   - `ssh_write`
   - `ssh_edit`
   - `ssh_bash`
-  - `local_read` for local Pi clipboard files only
+- Local tool delegation while connected:
+  - `local_read`
+  - `local_write`
+  - `local_edit`
+  - `local_bash`
 - Reuses SSH multiplexing from `~/.ssh/config`, with an automatic fallback when it is not configured
 - Persistent remote shell session for bash commands
   - waits for a startup handshake before the first command, avoiding shell bootstrap output leaks
@@ -116,7 +120,7 @@ Or switch an existing local session at runtime:
 /ssh off
 ```
 
-When connected, `ssh_read`, `ssh_write`, `ssh_edit`, `ssh_bash`, and restricted `local_read` activate automatically. General local workspace tools remain disabled. `local_read` accepts only regular `/tmp/pi-clipboard-*` files and rejects symlinks. `/ssh off` closes the remote transport and restores the previous local tool set.
+When connected, explicit `ssh_*` and `local_*` tools activate automatically. Unprefixed local workspace tools remain disabled so the target is always visible in the tool name. Local tools use the permissions of the user running Pi. `/ssh off` closes the remote transport and restores the previous local tool set.
 
 ## Notes
 
@@ -126,7 +130,7 @@ When connected, `ssh_read`, `ssh_write`, `ssh_edit`, `ssh_bash`, and restricted 
 - SSH identity, ProxyJump, port, and configured multiplexing come from `~/.ssh/config`.
 - If multiplexing is incomplete, pi-ssh fills only the missing values and uses `~/.ssh/pi-ssh-%C` when no `ControlPath` exists.
 - In SSH mode, use `ssh_bash` for search and directory listing; local `grep`, `find`, and `ls` are disabled.
-- Use `local_read` only for local Pi clipboard paths; other local filesystem paths remain inaccessible.
+- Use `local_*` only for explicitly requested local-machine operations and prefer absolute paths; remote instructions can otherwise access everything allowed to the local Pi user.
 - `AGENTS.md` (preferred) or `CLAUDE.md` in the remote cwd is appended to the
   system prompt as remote project context, after any local context.
 - Current version focuses on core coding tools (`read/write/edit/bash`).

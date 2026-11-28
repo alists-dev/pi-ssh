@@ -53,7 +53,10 @@ Implement a pi extension that registers conflict-free remote tools and delegates
 - `ssh_write`
 - `ssh_edit`
 - `ssh_bash`
-- restricted `local_read` for local Pi clipboard files
+- `local_read`
+- `local_write`
+- `local_edit`
+- `local_bash`
 
 Optional support included in this project for read-only tools:
 
@@ -66,7 +69,8 @@ How it works:
 - Register a `--ssh` flag and `/ssh` runtime command (`user@host` or `user@host:/remote/path`)
 - Resolve remote cwd on startup (`pwd` if path omitted)
 - Register inactive `ssh_*` tools, then activate them only after SSH connects
-- Disable local workspace tools while SSH mode is active
+- Disable ambiguous unprefixed local workspace tools while SSH mode is active
+- Activate explicit `local_*` tools alongside `ssh_*` tools
 - Map local absolute paths to remote absolute paths
 - Execute remote commands using `ssh ... bash -lc ...`
 - Reuse built-in tool factories with custom operations
@@ -122,8 +126,8 @@ Use Option A as the first publishable OSS cut.
 - if `--ssh` is set or `/ssh TARGET` is invoked, extension enters remote mode
 - `ssh_bash` and user `!` commands run through one persistent remote shell session
 - `ssh_read`/`ssh_write`/`ssh_edit` delegate to remote ops over SSH
-- local workspace tools are disabled to prevent mixed local/remote operations
-- `local_read` exposes only regular `pi-clipboard-*` files in the local temporary directory
+- unprefixed local workspace tools are disabled to prevent ambiguous routing
+- explicit `local_*` tools retain local-machine access under the Pi process user's permissions
 - `/ssh status` reports the active target
 - `/ssh off` disconnects and restores the previous local tool set
 - without a flag or runtime command, remote tools remain inactive and local tools are unchanged
