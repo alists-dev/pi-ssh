@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { lstatSync, mkdirSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   createBashTool,
@@ -983,7 +984,7 @@ export default function piSshExtension(pi: ExtensionAPI): void {
   let previousActiveTools: string[] | null = null;
   const sshCommandQueue = new CommandQueue();
 
-  const remoteToolNames = ["ssh_read", "ssh_write", "ssh_edit", "ssh_bash"];
+  const remoteToolNames = ["ssh_read", "ssh_write", "ssh_edit", "ssh_bash", "local_read"];
   const remoteToolNameSet = new Set(remoteToolNames);
   const localWorkspaceToolNames = new Set(["read", "write", "edit", "bash", "grep", "find", "ls"]);
   const requireRemote = (): { connection: SshConnection; transport: SshTransport } => {
@@ -992,6 +993,35 @@ export default function piSshExtension(pi: ExtensionAPI): void {
     }
     return { connection, transport };
   };
+
+  pi.registerTool({
+    ...localRead,
+    name: "local_read",
+    label: "local read",
+    defaultActive: false,
+    description: "Read a local Pi clipboard file while an SSH workspace is active. Only regular files named pi-clipboard-* directly inside the local temporary directory are allowed.",
+    promptSnippet: "Read a local /tmp/pi-clipboard-* file while working in an SSH workspace",
+    promptGuidelines: [
+      "Use local_read only for local clipboard paths such as /tmp/pi-clipboard-*. Use ssh_read for every remote workspace file.",
+    ],
+    async execute(id, params, signal, onUpdate, ctx) {
+      const path = resolve(params.path);
+      const tempDir = resolve(tmpdir());
+      if (dirname(path) !== tempDir || !basename(path).startsWith("pi-clipboard-")) {
+        throw new Error(`local_read only allows ${tempDir}/pi-clipboard-* files`);
+      }
+      let stat: ReturnType<typeof lstatSync>;
+      try {
+        stat = lstatSync(path);
+      } catch {
+        throw new Error(`Local clipboard file not found: ${path}`);
+      }
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw new Error("local_read rejects symlinks and non-regular files");
+      }
+      return localRead.execute(id, { ...params, path }, signal, onUpdate, ctx);
+    },
+  });
 
   pi.registerTool({
     ...localRead,

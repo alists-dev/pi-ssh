@@ -53,6 +53,7 @@ Implement a pi extension that registers conflict-free remote tools and delegates
 - `ssh_write`
 - `ssh_edit`
 - `ssh_bash`
+- restricted `local_read` for local Pi clipboard files
 
 Optional support included in this project for read-only tools:
 
@@ -122,6 +123,7 @@ Use Option A as the first publishable OSS cut.
 - `ssh_bash` and user `!` commands run through one persistent remote shell session
 - `ssh_read`/`ssh_write`/`ssh_edit` delegate to remote ops over SSH
 - local workspace tools are disabled to prevent mixed local/remote operations
+- `local_read` exposes only regular `pi-clipboard-*` files in the local temporary directory
 - `/ssh status` reports the active target
 - `/ssh off` disconnects and restores the previous local tool set
 - without a flag or runtime command, remote tools remain inactive and local tools are unchanged

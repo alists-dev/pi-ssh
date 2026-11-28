@@ -22,12 +22,14 @@ This is useful when:
 - runtime switching with `/ssh user@host:/remote/path`, `/ssh status`, and `/ssh off`
 - optional port: `--ssh-port 2222`; if not set, the port from `~/.ssh/config` is used (else 22)
 - conflict-free `ssh_*` tools that coexist with UI extensions overriding built-in tools
+- restricted `local_read` access for local `/tmp/pi-clipboard-*` screenshots while SSH mode is active
 - Remote context files: `AGENTS.md` / `CLAUDE.md` from the remote working directory are loaded into the system prompt
 - Remote tool delegation for:
   - `ssh_read`
   - `ssh_write`
   - `ssh_edit`
   - `ssh_bash`
+  - `local_read` for local Pi clipboard files only
 - Reuses SSH multiplexing from `~/.ssh/config`, with an automatic fallback when it is not configured
 - Persistent remote shell session for bash commands
   - waits for a startup handshake before the first command, avoiding shell bootstrap output leaks
@@ -114,7 +116,7 @@ Or switch an existing local session at runtime:
 /ssh off
 ```
 
-When connected, `ssh_read`, `ssh_write`, `ssh_edit`, and `ssh_bash` activate automatically. Local workspace tools are disabled to prevent accidental local file access. `/ssh off` closes the remote transport and restores the previous local tool set.
+When connected, `ssh_read`, `ssh_write`, `ssh_edit`, `ssh_bash`, and restricted `local_read` activate automatically. General local workspace tools remain disabled. `local_read` accepts only regular `/tmp/pi-clipboard-*` files and rejects symlinks. `/ssh off` closes the remote transport and restores the previous local tool set.
 
 ## Notes
 
@@ -124,6 +126,7 @@ When connected, `ssh_read`, `ssh_write`, `ssh_edit`, and `ssh_bash` activate aut
 - SSH identity, ProxyJump, port, and configured multiplexing come from `~/.ssh/config`.
 - If multiplexing is incomplete, pi-ssh fills only the missing values and uses `~/.ssh/pi-ssh-%C` when no `ControlPath` exists.
 - In SSH mode, use `ssh_bash` for search and directory listing; local `grep`, `find`, and `ls` are disabled.
+- Use `local_read` only for local Pi clipboard paths; other local filesystem paths remain inaccessible.
 - `AGENTS.md` (preferred) or `CLAUDE.md` in the remote cwd is appended to the
   system prompt as remote project context, after any local context.
 - Current version focuses on core coding tools (`read/write/edit/bash`).
