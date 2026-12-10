@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   createBashTool,
@@ -960,6 +960,224 @@ async function resolveSshConnection(rawFlag: string, localCwd: string, localHome
   };
 }
 
+export type SubagentRunnerName = "pi" | "agy" | "codex" | "kilo" | "claude" | "opencode";
+
+const SUBAGENT_RUNNERS: readonly SubagentRunnerName[] = ["pi", "agy", "codex", "kilo", "claude", "opencode"];
+const SUBAGENT_READONLY_RULES = [
+  "STRICT READ-ONLY DIAGNOSTIC SUBAGENT.",
+  "Do NOT edit/write files, do NOT run mutating DB queries (SELECT only), do NOT restart services.",
+  "Investigate the root cause on the target server and reply ONLY with concise markdown:",
+  "## Root Cause",
+  "## Evidence (relevant log/traceback/query snippets)",
+  "## Affected Files (file paths and line numbers)",
+  "## Local Repro Steps (how to reproduce and validate locally)",
+].join("\n");
+
+// ponytail: lightweight tokenizer for `/ssh-subagent [--agent=X] [--remote] <target> <prompt>`
+function parseSshSubagentArgs(raw: string): {
+  agent: SubagentRunnerName;
+  remote: boolean;
+  target: string;
+  prompt: string;
+} {
+  let agent: SubagentRunnerName = "pi";
+  let remote = false;
+  let rest = raw.trim();
+
+  while (rest.startsWith("-")) {
+    const eqMatch = rest.match(/^--agent=([^\s]+)\s*/);
+    if (eqMatch) {
+      const candidate = eqMatch[1] as SubagentRunnerName;
+      if (!SUBAGENT_RUNNERS.includes(candidate)) {
+        throw new Error(`Unknown agent "${candidate}". Supported: ${SUBAGENT_RUNNERS.join(", ")}`);
+      }
+      agent = candidate;
+      rest = rest.slice(eqMatch[0].length);
+      continue;
+    }
+
+    const spMatch = rest.match(/^(?:--agent|-a)\s+([^\s]+)\s*/);
+    if (spMatch) {
+      const candidate = spMatch[1] as SubagentRunnerName;
+      if (!SUBAGENT_RUNNERS.includes(candidate)) {
+        throw new Error(`Unknown agent "${candidate}". Supported: ${SUBAGENT_RUNNERS.join(", ")}`);
+      }
+      agent = candidate;
+      rest = rest.slice(spMatch[0].length);
+      continue;
+    }
+
+    const remoteMatch = rest.match(/^--remote(?:\s+|$)/);
+    if (remoteMatch) {
+      remote = true;
+      rest = rest.slice(remoteMatch[0].length);
+      continue;
+    }
+
+    break;
+  }
+
+  const targetMatch = rest.match(/^([^\s]+)\s+([\s\S]+)$/);
+  if (!targetMatch) {
+    throw new Error(
+      `Usage: /ssh-subagent [--agent=${SUBAGENT_RUNNERS.join("|")}] [--remote] <ssh-target> <prompt>`,
+    );
+  }
+
+  const target = targetMatch[1];
+  const prompt = targetMatch[2].trim().replace(/^(['"])([\s\S]*)\1$/, "$2");
+  if (!prompt) {
+    throw new Error("Prompt cannot be empty");
+  }
+  return { agent, remote, target, prompt };
+}
+
+function listSshConfigHosts(): string[] {
+  try {
+    const content = readFileSync(join(homedir(), ".ssh", "config"), "utf-8");
+    const hosts = new Set<string>();
+    for (const line of content.split(/\r?\n/)) {
+      const match = line.match(/^\s*Host\s+(.+)$/i);
+      if (!match) continue;
+      for (const token of match[1].trim().split(/\s+/)) {
+        if (!token || token.includes("*") || token.includes("?") || token.startsWith("!")) continue;
+        hosts.add(token);
+      }
+    }
+    return [...hosts];
+  } catch {
+    return [];
+  }
+}
+
+function buildSubagentInvocation(options: {
+  agent: SubagentRunnerName;
+  remote: boolean;
+  target: string;
+  prompt: string;
+}): { command: string; args: string[] } {
+  const { agent, remote, target, prompt } = options;
+
+  if (remote) {
+    const fullPrompt = `${SUBAGENT_READONLY_RULES}\n\nTask:\n${prompt}`;
+    const remoteCmdMap: Record<SubagentRunnerName, string> = {
+      pi: `pi --no-session -p ${shellQuote(fullPrompt)}`,
+      agy: `agy -p ${shellQuote(fullPrompt)}`,
+      codex: `codex exec -s read-only ${shellQuote(fullPrompt)}`,
+      kilo: `kilo run ${shellQuote(fullPrompt)}`,
+      claude: `claude -p ${shellQuote(fullPrompt)}`,
+      opencode: `opencode run ${shellQuote(fullPrompt)}`,
+    };
+    return {
+      command: "ssh",
+      args: ["-o", "BatchMode=yes", target, remoteCmdMap[agent]],
+    };
+  }
+
+  if (agent === "pi") {
+    return {
+      command: "pi",
+      args: [
+        "--ssh",
+        target,
+        "--ssh-readonly",
+        "--no-session",
+        "-p",
+        "--append-system-prompt",
+        SUBAGENT_READONLY_RULES,
+        prompt,
+      ],
+    };
+  }
+
+  const localSshPrompt = [
+    SUBAGENT_READONLY_RULES,
+    `Target SSH host: ${target}`,
+    `Run read-only diagnostic commands via: ssh -o BatchMode=yes ${target} "<command>"`,
+    "",
+    `Task:\n${prompt}`,
+  ].join("\n");
+
+  switch (agent) {
+    case "agy":
+      return { command: "agy", args: ["-p", localSshPrompt] };
+    case "codex":
+      return { command: "codex", args: ["exec", localSshPrompt] };
+    case "kilo":
+      return { command: "kilo", args: ["run", localSshPrompt] };
+    case "claude":
+      return { command: "claude", args: ["-p", localSshPrompt] };
+    case "opencode":
+      return { command: "opencode", args: ["run", localSshPrompt] };
+  }
+}
+
+async function runSshSubagent(options: {
+  agent: SubagentRunnerName;
+  remote: boolean;
+  target: string;
+  prompt: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}): Promise<{ output: string; exitCode: number | null }> {
+  const { command, args } = buildSubagentInvocation(options);
+  const timeoutMs = options.timeoutMs ?? 5 * 60 * 1000;
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: process.env,
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      child.kill("SIGTERM");
+      reject(new Error("ssh-subagent aborted"));
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      child.kill("SIGTERM");
+      reject(new Error(`ssh-subagent timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
+    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(`Failed to spawn "${command}": ${error.message}`));
+    });
+
+    child.on("close", (exitCode) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const stdout = Buffer.concat(stdoutChunks).toString("utf-8").trim();
+      const stderr = Buffer.concat(stderrChunks).toString("utf-8").trim();
+      const output = stdout || stderr || "(no output)";
+      resolve({ output, exitCode });
+    });
+  });
+}
+
 export default function piSshExtension(pi: ExtensionAPI): void {
   pi.registerFlag("ssh", {
     description: "SSH target as user@host or user@host:/absolute/remote/path",
@@ -968,6 +1186,10 @@ export default function piSshExtension(pi: ExtensionAPI): void {
   pi.registerFlag("ssh-port", {
     description: "SSH port (default: from ~/.ssh/config, else 22)",
     type: "string",
+  });
+  pi.registerFlag("ssh-readonly", {
+    description: "Restrict SSH workspace to read-only tools (ssh_read, ssh_bash)",
+    type: "boolean",
   });
 
   const localCwd = process.cwd();
@@ -988,6 +1210,7 @@ export default function piSshExtension(pi: ExtensionAPI): void {
     "ssh_read", "ssh_write", "ssh_edit", "ssh_bash",
     "local_read", "local_write", "local_edit", "local_bash",
   ];
+  const remoteReadonlyToolNames = ["ssh_read", "ssh_bash"];
   const remoteToolNameSet = new Set(remoteToolNames);
   const localWorkspaceToolNames = new Set(["read", "write", "edit", "bash", "grep", "find", "ls"]);
   const requireRemote = (): { connection: SshConnection; transport: SshTransport } => {
@@ -1193,13 +1416,16 @@ export default function piSshExtension(pi: ExtensionAPI): void {
       const nextRemoteContextSection = await loadRemoteContext(nextConnection, nextTransport, ctx);
       const oldTransport = transport;
 
+      const readonlyMode = Boolean(pi.getFlag("ssh-readonly"));
+      const activeRemoteTools = readonlyMode ? remoteReadonlyToolNames : remoteToolNames;
+
       if (!previousActiveTools) previousActiveTools = pi.getActiveTools();
       connection = nextConnection;
       transport = nextTransport;
       remoteContextSection = nextRemoteContextSection;
       pi.setActiveTools([
         ...previousActiveTools.filter((name) => !localWorkspaceToolNames.has(name) && !remoteToolNameSet.has(name)),
-        ...remoteToolNames,
+        ...activeRemoteTools,
       ]);
 
       if (oldTransport) await oldTransport.dispose();
@@ -1231,6 +1457,89 @@ export default function piSshExtension(pi: ExtensionAPI): void {
     if (ctx.hasUI) ctx.ui.setStatus("pi-ssh", undefined);
     if (announce) notify(ctx, "pi-ssh disabled; local workspace tools restored");
   };
+
+  pi.registerTool({
+    name: "ssh_subagent",
+    label: "ssh subagent",
+    description:
+      "Spawn an isolated read-only diagnostic subagent targeting a remote SSH host and return a structured root-cause report for local validation.",
+    promptSnippet: "Investigate a root cause on a remote SSH host in an isolated read-only subagent",
+    parameters: {
+      type: "object",
+      properties: {
+        target: { type: "string", description: "SSH host alias from ~/.ssh/config or user@host[:/path]" },
+        prompt: { type: "string", description: "Diagnostic question or issue to investigate on the remote host" },
+        agent: {
+          type: "string",
+          enum: [...SUBAGENT_RUNNERS],
+          description: "Subagent CLI runner (default: pi)",
+        },
+        remote: {
+          type: "boolean",
+          description: "Run the selected agent binary directly on the remote host over SSH (default: false)",
+        },
+      },
+      required: ["target", "prompt"],
+    } as any,
+    async execute(_id, params: { target: string; prompt: string; agent?: SubagentRunnerName; remote?: boolean }, signal) {
+      const agent = params.agent ?? "pi";
+      if (!SUBAGENT_RUNNERS.includes(agent)) {
+        throw new Error(`Unknown agent "${agent}". Supported: ${SUBAGENT_RUNNERS.join(", ")}`);
+      }
+      const result = await runSshSubagent({
+        agent,
+        remote: Boolean(params.remote),
+        target: params.target,
+        prompt: params.prompt,
+        signal,
+      });
+      const header = `[ssh-subagent agent=${agent}${params.remote ? " remote" : ""} target=${params.target} exit=${result.exitCode ?? "null"}]`;
+      return {
+        content: [{ type: "text" as const, text: `${header}\n\n${result.output}` }],
+        details: { agent, remote: Boolean(params.remote), target: params.target, exitCode: result.exitCode },
+      };
+    },
+  });
+
+  pi.registerCommand("ssh-subagent", {
+    description: "Run an isolated read-only diagnostic subagent against an SSH host",
+    getArgumentCompletions: (prefix) => {
+      const candidates = prefix.startsWith("-")
+        ? [...SUBAGENT_RUNNERS.map((name) => `--agent=${name}`), "--remote"]
+        : listSshConfigHosts();
+      const matched = candidates.filter((value) => value.startsWith(prefix));
+      return matched.length > 0 ? matched.map((value) => ({ value, label: value })) : null;
+    },
+    handler: async (args, ctx) => {
+      let parsed: ReturnType<typeof parseSshSubagentArgs>;
+      try {
+        parsed = parseSshSubagentArgs(args);
+      } catch (error) {
+        notify(ctx, error instanceof Error ? error.message : String(error), "error");
+        return;
+      }
+
+      const modeLabel = `${parsed.agent}${parsed.remote ? ":remote" : ""}`;
+      notify(ctx, `ssh-subagent [${modeLabel}] -> ${parsed.target} running...`);
+
+      try {
+        const result = await runSshSubagent(parsed);
+        const header = `### SSH Subagent Report (${modeLabel} -> ${parsed.target}, exit=${result.exitCode ?? "null"})`;
+        pi.sendMessage(
+          {
+            customType: "pi-ssh-subagent",
+            content: `${header}\n\n${result.output}`,
+            display: true,
+          },
+          { triggerTurn: false },
+        );
+        notify(ctx, `ssh-subagent [${modeLabel}] -> ${parsed.target} done`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        notify(ctx, `ssh-subagent failed: ${message}`, "error");
+      }
+    },
+  });
 
   pi.registerCommand("ssh", {
     description: "Connect to, inspect, or leave an SSH workspace",

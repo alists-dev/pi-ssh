@@ -128,6 +128,21 @@ Edit file lokal: /home/user/project/config.py
 Jalankan di lokal pada /home/user/project: git -C /home/user/project status
 ```
 
+## Subagent Diagnostic Mode (`/ssh-subagent`)
+
+Investigate a root cause on a remote server in an isolated **read-only** subagent, then validate and test the fix locally:
+
+```text
+/ssh-subagent epack-dev "cek mengapa error saat konfirm id sekian"
+/ssh-subagent --agent=agy epack-dev "cek error saat confirm SO"
+/ssh-subagent --agent=codex epack-dev "cek traceback terakhir di odoo.log"
+/ssh-subagent --agent=agy --remote 42899353@apm-erp-dev-42899353.dev.odoo.com "cek error confirm"
+```
+
+- Supported `--agent` runners: `pi` (default, uses `pi --ssh <target> --ssh-readonly --no-session -p`), `agy`, `codex`, `kilo`, `claude`, `opencode`.
+- By default, the selected agent runs locally and connects to `<target>` via SSH (no remote install required). Pass `--remote` to run the selected CLI binary directly on the remote host.
+- Also registers the `ssh_subagent` tool so the local agent can invoke remote diagnostics automatically, plus `--ssh-readonly` to restrict `pi --ssh` sessions to `ssh_read` and `ssh_bash`.
+
 ## Notes
 
 - Absolute paths are strongly recommended for the remote path.
