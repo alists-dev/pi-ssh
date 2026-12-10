@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -973,15 +973,17 @@ const SUBAGENT_READONLY_RULES = [
   "## Local Repro Steps (how to reproduce and validate locally)",
 ].join("\n");
 
-// ponytail: lightweight tokenizer for `/ssh-subagent [--agent=X] [--remote] <target> <prompt>`
+// ponytail: lightweight tokenizer for `/ssh-subagent [--agent=X] [--remote] [--continue|-c] <target> <prompt>`
 function parseSshSubagentArgs(raw: string): {
   agent: SubagentRunnerName;
   remote: boolean;
+  continueSession: boolean;
   target: string;
   prompt: string;
 } {
   let agent: SubagentRunnerName = "pi";
   let remote = false;
+  let continueSession = false;
   let rest = raw.trim();
 
   while (rest.startsWith("-")) {
@@ -1014,13 +1016,20 @@ function parseSshSubagentArgs(raw: string): {
       continue;
     }
 
+    const continueMatch = rest.match(/^(?:--continue|-c)(?:\s+|$)/);
+    if (continueMatch) {
+      continueSession = true;
+      rest = rest.slice(continueMatch[0].length);
+      continue;
+    }
+
     break;
   }
 
   const targetMatch = rest.match(/^([^\s]+)\s+([\s\S]+)$/);
   if (!targetMatch) {
     throw new Error(
-      `Usage: /ssh-subagent [--agent=${SUBAGENT_RUNNERS.join("|")}] [--remote] <ssh-target> <prompt>`,
+      `Usage: /ssh-subagent [--agent=${SUBAGENT_RUNNERS.join("|")}] [--remote] [--continue|-c] <ssh-target> <prompt>`,
     );
   }
 
@@ -1029,7 +1038,14 @@ function parseSshSubagentArgs(raw: string): {
   if (!prompt) {
     throw new Error("Prompt cannot be empty");
   }
-  return { agent, remote, target, prompt };
+  return { agent, remote, continueSession, target, prompt };
+}
+
+function getSubagentSessionPath(target: string): string {
+  const dir = join(homedir(), ".pi", "agent", "sessions", "ssh-subagent");
+  mkdirSync(dir, { recursive: true });
+  const slug = target.replace(/[^a-zA-Z0-9._-]+/g, "_");
+  return join(dir, `${slug}.jsonl`);
 }
 
 function listSshConfigHosts(): string[] {
@@ -1053,20 +1069,23 @@ function listSshConfigHosts(): string[] {
 function buildSubagentInvocation(options: {
   agent: SubagentRunnerName;
   remote: boolean;
+  continueSession: boolean;
   target: string;
   prompt: string;
 }): { command: string; args: string[] } {
-  const { agent, remote, target, prompt } = options;
+  const { agent, remote, continueSession, target, prompt } = options;
 
   if (remote) {
-    const fullPrompt = `${SUBAGENT_READONLY_RULES}\n\nTask:\n${prompt}`;
+    const fullPrompt = continueSession ? prompt : `${SUBAGENT_READONLY_RULES}\n\nTask:\n${prompt}`;
     const remoteCmdMap: Record<SubagentRunnerName, string> = {
-      pi: `pi --no-session -p ${shellQuote(fullPrompt)}`,
-      agy: `agy -p ${shellQuote(fullPrompt)}`,
-      codex: `codex exec -s read-only ${shellQuote(fullPrompt)}`,
-      kilo: `kilo run ${shellQuote(fullPrompt)}`,
-      claude: `claude -p ${shellQuote(fullPrompt)}`,
-      opencode: `opencode run ${shellQuote(fullPrompt)}`,
+      pi: `pi ${continueSession ? "-c" : "--no-session"} -p ${shellQuote(fullPrompt)}`,
+      agy: `agy ${continueSession ? "-c " : ""}-p ${shellQuote(fullPrompt)}`,
+      codex: continueSession
+        ? `codex exec resume --last ${shellQuote(fullPrompt)}`
+        : `codex exec -s read-only ${shellQuote(fullPrompt)}`,
+      kilo: `kilo run ${continueSession ? "--continue " : ""}${shellQuote(fullPrompt)}`,
+      claude: `claude ${continueSession ? "-c " : ""}-p ${shellQuote(fullPrompt)}`,
+      opencode: `opencode run ${continueSession ? "--continue " : ""}${shellQuote(fullPrompt)}`,
     };
     return {
       command: "ssh",
@@ -1075,13 +1094,22 @@ function buildSubagentInvocation(options: {
   }
 
   if (agent === "pi") {
+    const sessionPath = getSubagentSessionPath(target);
+    if (!continueSession) {
+      try {
+        unlinkSync(sessionPath);
+      } catch {
+        // no previous session for this target
+      }
+    }
     return {
       command: "pi",
       args: [
         "--ssh",
         target,
         "--ssh-readonly",
-        "--no-session",
+        "--session",
+        sessionPath,
         "-p",
         "--append-system-prompt",
         SUBAGENT_READONLY_RULES,
@@ -1090,31 +1118,40 @@ function buildSubagentInvocation(options: {
     };
   }
 
-  const localSshPrompt = [
-    SUBAGENT_READONLY_RULES,
-    `Target SSH host: ${target}`,
-    `Run read-only diagnostic commands via: ssh -o BatchMode=yes ${target} "<command>"`,
-    "",
-    `Task:\n${prompt}`,
-  ].join("\n");
+  const localSshPrompt = continueSession
+    ? prompt
+    : [
+        SUBAGENT_READONLY_RULES,
+        `Target SSH host: ${target}`,
+        `Run read-only diagnostic commands via: ssh -o BatchMode=yes ${target} "<command>"`,
+        "",
+        `Task:\n${prompt}`,
+      ].join("\n");
 
   switch (agent) {
     case "agy":
-      return { command: "agy", args: ["-p", localSshPrompt] };
+      return { command: "agy", args: continueSession ? ["-c", "-p", localSshPrompt] : ["-p", localSshPrompt] };
     case "codex":
-      return { command: "codex", args: ["exec", localSshPrompt] };
+      return {
+        command: "codex",
+        args: continueSession ? ["exec", "resume", "--last", localSshPrompt] : ["exec", localSshPrompt],
+      };
     case "kilo":
-      return { command: "kilo", args: ["run", localSshPrompt] };
+      return { command: "kilo", args: continueSession ? ["run", "--continue", localSshPrompt] : ["run", localSshPrompt] };
     case "claude":
-      return { command: "claude", args: ["-p", localSshPrompt] };
+      return { command: "claude", args: continueSession ? ["-c", "-p", localSshPrompt] : ["-p", localSshPrompt] };
     case "opencode":
-      return { command: "opencode", args: ["run", localSshPrompt] };
+      return {
+        command: "opencode",
+        args: continueSession ? ["run", "--continue", localSshPrompt] : ["run", localSshPrompt],
+      };
   }
 }
 
 async function runSshSubagent(options: {
   agent: SubagentRunnerName;
   remote: boolean;
+  continueSession: boolean;
   target: string;
   prompt: string;
   signal?: AbortSignal;
@@ -1172,6 +1209,11 @@ async function runSshSubagent(options: {
       cleanup();
       const stdout = Buffer.concat(stdoutChunks).toString("utf-8").trim();
       const stderr = Buffer.concat(stderrChunks).toString("utf-8").trim();
+      if (options.agent === "pi" && !options.remote && /pi-ssh failed to connect:/i.test(`${stdout}\n${stderr}`)) {
+        const line = `${stdout}\n${stderr}`.split(/\r?\n/).find((l) => /pi-ssh failed to connect:/i.test(l)) ?? stderr;
+        reject(new Error(line.trim()));
+        return;
+      }
       const output = stdout || stderr || "(no output)";
       resolve({ output, exitCode });
     });
@@ -1478,10 +1520,18 @@ export default function piSshExtension(pi: ExtensionAPI): void {
           type: "boolean",
           description: "Run the selected agent binary directly on the remote host over SSH (default: false)",
         },
+        continue: {
+          type: "boolean",
+          description: "Continue the previous subagent session for this target (default: false)",
+        },
       },
       required: ["target", "prompt"],
     } as any,
-    async execute(_id, params: { target: string; prompt: string; agent?: SubagentRunnerName; remote?: boolean }, signal) {
+    async execute(
+      _id,
+      params: { target: string; prompt: string; agent?: SubagentRunnerName; remote?: boolean; continue?: boolean },
+      signal,
+    ) {
       const agent = params.agent ?? "pi";
       if (!SUBAGENT_RUNNERS.includes(agent)) {
         throw new Error(`Unknown agent "${agent}". Supported: ${SUBAGENT_RUNNERS.join(", ")}`);
@@ -1489,14 +1539,21 @@ export default function piSshExtension(pi: ExtensionAPI): void {
       const result = await runSshSubagent({
         agent,
         remote: Boolean(params.remote),
+        continueSession: Boolean(params.continue),
         target: params.target,
         prompt: params.prompt,
         signal,
       });
-      const header = `[ssh-subagent agent=${agent}${params.remote ? " remote" : ""} target=${params.target} exit=${result.exitCode ?? "null"}]`;
+      const header = `[ssh-subagent agent=${agent}${params.remote ? " remote" : ""}${params.continue ? " continue" : ""} target=${params.target} exit=${result.exitCode ?? "null"}]`;
       return {
         content: [{ type: "text" as const, text: `${header}\n\n${result.output}` }],
-        details: { agent, remote: Boolean(params.remote), target: params.target, exitCode: result.exitCode },
+        details: {
+          agent,
+          remote: Boolean(params.remote),
+          continue: Boolean(params.continue),
+          target: params.target,
+          exitCode: result.exitCode,
+        },
       };
     },
   });
@@ -1505,7 +1562,7 @@ export default function piSshExtension(pi: ExtensionAPI): void {
     description: "Run an isolated read-only diagnostic subagent against an SSH host",
     getArgumentCompletions: (prefix) => {
       const candidates = prefix.startsWith("-")
-        ? [...SUBAGENT_RUNNERS.map((name) => `--agent=${name}`), "--remote"]
+        ? [...SUBAGENT_RUNNERS.map((name) => `--agent=${name}`), "--continue", "--remote"]
         : listSshConfigHosts();
       const matched = candidates.filter((value) => value.startsWith(prefix));
       return matched.length > 0 ? matched.map((value) => ({ value, label: value })) : null;
@@ -1519,7 +1576,7 @@ export default function piSshExtension(pi: ExtensionAPI): void {
         return;
       }
 
-      const modeLabel = `${parsed.agent}${parsed.remote ? ":remote" : ""}`;
+      const modeLabel = `${parsed.agent}${parsed.remote ? ":remote" : ""}${parsed.continueSession ? ":continue" : ""}`;
       notify(ctx, `ssh-subagent [${modeLabel}] -> ${parsed.target} running...`);
 
       try {
